@@ -18,7 +18,7 @@ tracks that.
 
 Remote: `https://github.com/AdithyaVijay246/blurt-app`
 
-Last updated: 2026-09-19
+Last updated: 2026-12-02
 
 A roadmap through the rest of Module 3 (router) and Module 4 (embeddings/RAG)
 is saved at `C:\Users\adith\.claude\plans\dynamic-gliding-wolf.md` — Phases 1-5
@@ -30,23 +30,33 @@ rather than re-deriving the sequencing here.
 
 ## Resume here
 
-**Next action:** finish Phase 6 — two items left.
+**Next action:** finish Phase 6 — **one item left: bundle the two model files.**
 
-1. **The sensitive-flip purge.** Marking an existing destination sensitive must
-   call `blurt_rag::indexing::remove_item` for its items. **There is no way to
-   flip the flag yet**: `isSensitive` is only ever set by `destinations::create`,
-   and neither `blurt-schema` nor `blurt-app` has a `set_sensitive`. So this
-   starts with that repository function and its command, and the purge hangs off
-   the command. Retrieval already refuses to surface such content (#36), so the
-   purge reclaims space rather than fixing a leak. Note `remove_item` is async
-   *and* takes a `Connection` — it needs the same split as `index_item` (#62)
-   before a command can call it.
-2. **Bundle the two model files.** `rag_paths` already resolves them from
-   Tauri's bundled resources (decision #61) and tolerates their absence, so this
-   is obtaining the files and adding `bundle.resources` entries. Until then
-   `ask` fails at load time and **the embedding model downloads on first use** —
-   which now matters in practice, because captures are indexed (see below) and
-   an offline first capture fails to embed until the catch-up pass retries it.
+`rag_paths` already resolves them from Tauri's bundled resources (#61) and
+tolerates their absence, so what remains is obtaining the files and adding
+`bundle.resources` entries for `models/embedding` and `models/generative.gguf`.
+
+**Neither file can be committed** (#67): GitHub hard-blocks anything over
+100 MB, and the two are ~130 MB (bge-small-en-v1.5) and ~1.9 GB
+(Qwen2.5-3B-Instruct Q4_K_M). LFS does not rescue it — the free tier is 1 GB.
+So they must be gitignored and fetched by a documented script, and the repo
+has to stay usable without them.
+
+Until this lands, `ask` fails at load time and **the embedding model downloads
+on first use** — which now matters in practice, because captures are indexed,
+so an offline first capture fails to embed until the catch-up pass retries it
+on the next unlock. It also means **`ask` has never once run against a real
+model**: the two `#[ignore]`d llama tests need `BLURT_TEST_GGUF` and have
+never executed.
+
+The user was asked on 2026-12-02 whether to fetch both (~2 GB), the embedding
+model alone, or to wire the config without downloading, and chose to continue
+later. Ask again rather than assuming.
+
+Before building: check whether `tauri dev` copies `bundle.resources` next to
+the binary or only `tauri build` does. `rag_paths` resolving a path does not
+require the file to exist, so a wrong assumption surfaces at model-load time
+rather than at startup, which is easy to misread.
 
 After that, Phase 6 is done and the backend is complete. `tauri-specta` is worth
 revisiting at that point (decision #12), since Module 6 will consume the
@@ -81,7 +91,7 @@ the first time. Decisions #62–#65.
 | `blurt-router` (M3) | **Done, green** | `chain`/`candidates`/`nl`/`voice`/`resolve` — all of `MODULE_03_ROUTER.md`. Decides only; never writes |
 | `blurt-rag` (M4) | **Done, green** | All of `MODULE_04_EMBEDDINGS_RAG.md`: `chunking`/`embedding`/`keywords`/`vectorstore`/`indexing`/`search`/`classify`/`model_manager`/`synthesis`/`llama`. Retrieval is exposed as an async `retrieve_matches` plus a synchronous `rank` so a Tauri command can call it (decision #59). Real inference works; the GGUF is not bundled yet, so the ask path needs a model file before it runs end to end |
 | `blurt-sync` (M5) | **Empty stub** | Will add its own migration for `yrs` update logs + paired devices |
-| `blurt-app` | **Partial, green** | Vault lifecycle, CRUD slice, **capture via router**, **voice normalization**, **`classify_input`/`search`/`ask`**. Every domain crate is now reachable over IPC. **Background indexer** (capture, debounced edits, catch-up on unlock, `item-indexed` event). Missing: the sensitive-flip purge |
+| `blurt-app` | **Partial, green** | Vault lifecycle, CRUD slice, **capture via router**, **voice normalization**, **`classify_input`/`search`/`ask`**. Every domain crate is now reachable over IPC. **Background indexer** (capture, debounced edits, catch-up on unlock, `item-indexed` event), **sensitive toggle + index purge**. Nothing missing but the bundled model files |
 
 **360 tests green** across the workspace as of the last commit (109
 `blurt-schema` + 65 `blurt-router` + 124 `blurt-rag` + 62 `blurt-app`), plus 10
@@ -804,6 +814,32 @@ one.
     in. The failure is not lost for good: the next unlock's catch-up retries it.
     A locked vault is `Skipped`, not an error.
 
+66. **The sensitive toggle writes the flag first, then reconciles the index —
+    and un-flipping re-queues.** `MODULE_06_UI_SHELL.md` §D2 is a per-row
+    toggle, so both directions have to work, and no doc says what the *off*
+    direction should do. Flag first because retrieval's per-candidate check
+    (#36) then starts refusing immediately, while the purge that follows takes
+    a moment. Turning it **on** purges both stores for every item in the
+    destination; leaving them would make the content excluded only by that
+    check rather than genuinely absent. Turning it **off** re-queues the items:
+    they are indexable again, and leaving them out would make previously
+    findable content silently unfindable, which `MODULE_04` §6 rules out. The
+    catch-up pass (#64) would collect them on the next unlock anyway, so
+    queuing now only changes *when*.
+
+    The command does **not** gate on §4's fresh-auth check. That check is about
+    *viewing* sensitive content, there is no auth layer yet, and the policy
+    belongs above this crate (#10). Whoever builds Module 6's Settings screen
+    owns it.
+
+67. **The model files cannot live in git, so they are gitignored and fetched.**
+    GitHub hard-blocks any file over 100 MB; bge-small-en-v1.5 is ~130 MB and
+    the Qwen2.5-3B Q4_K_M GGUF ~1.9 GB. Git LFS does not help either — 1 GB on
+    the free tier. `BLUEPRINT.md` §2 requires them bundled *in the app install*,
+    which is a packaging concern (`bundle.resources`) and says nothing about
+    version control. So the repo stays clone-able without them and a script
+    fetches them; the app already tolerates their absence (#61).
+
 ## Environment / build gotchas
 
 - **Rust builds need Strawberry Perl ahead of MSYS Perl on `PATH`**, or
@@ -949,6 +985,25 @@ one.
 ## Session log
 
 Newest first. One short entry per session — what changed, not how.
+
+### 2026-12-02 (session 7)
+- **Moved the repo.** The old remote's contributor widget credited `@claude`
+  from seven orphaned pre-rewrite commits that survive by SHA. Stripped five
+  leftover `Claude-Session:` trailers from `main`, deleted the local
+  `refs/original/*` and backup tag that still pointed at co-authored commits,
+  and pushed the full 21-commit history to a fresh repo,
+  **`AdithyaVijay246/blurt-app`**. Tree hash identical before and after, dates
+  and authorship untouched — only SHAs changed. New repo's widget credits only
+  the user. The old repo is being made private rather than deleted, and is now
+  the only copy of the pre-rewrite history.
+- **The sensitive toggle landed** (#66): `destinations::set_sensitive` plus
+  `set_destination_sensitive`, which purges the index when the flag goes on and
+  re-queues the items when it goes off. `remove_item` split into `forget_rows`
+  and `forget_vectors`, the same treatment `index_item` needed (#62).
+- **394 tests green** (83 + 129 + 65 + 117), 11 `#[ignore]`d, build clean,
+  clippy clean apart from the two known `blurt-schema` keyring warnings.
+- Phase 6 now has **one item left**, the bundled models — see "Resume here"
+  for the constraint that keeps them out of git (#67).
 
 ### 2026-09-19 (session 6)
 - **Background indexing landed; search now returns results on a real vault.**
