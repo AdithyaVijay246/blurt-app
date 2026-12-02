@@ -146,6 +146,21 @@ pub fn reparent(conn: &Connection, id: Uuid, new_parent_id: Option<Uuid>) -> Res
 }
 
 /// Tombstones a destination. Never a hard delete — sets `deletedAt` only.
+/// Flips a destination's `isSensitive` flag — `MODULE_02_SCHEMA.md` §4,
+/// surfaced as the per-row toggle in `MODULE_06_UI_SHELL.md` §D2.
+///
+/// Storage only. Turning the flag *on* makes the destination's already-indexed
+/// items eligible for purging, and turning it *off* makes them eligible for
+/// indexing again, but neither is done here — that is orchestration and
+/// belongs to the command that owns the indexer.
+pub fn set_sensitive(conn: &Connection, id: Uuid, is_sensitive: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE destinations SET isSensitive = ?1 WHERE id = ?2",
+        rusqlite::params![is_sensitive as i64, id.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn tombstone(conn: &Connection, id: Uuid) -> Result<()> {
     conn.execute(
         "UPDATE destinations SET deletedAt = ?1 WHERE id = ?2",
@@ -418,5 +433,50 @@ mod tests {
             vec!["Unsorted", "Random Thoughts", "Shopping", "Weekly", "Produce"],
             "flat listing spans every depth and excludes tombstones"
         );
+    }
+
+    #[test]
+    fn marks_an_existing_destination_sensitive_and_back() {
+        let db = migrated();
+        let shop = create(
+            db.conn(), "Shopping", "shop", DestinationKind::List, None, false, false, 0,
+        )
+        .unwrap();
+        assert!(!shop.is_sensitive);
+
+        set_sensitive(db.conn(), shop.id, true).unwrap();
+        assert!(get_by_id(db.conn(), shop.id).unwrap().unwrap().is_sensitive);
+
+        // §D2 is a toggle, so the reverse has to work too.
+        set_sensitive(db.conn(), shop.id, false).unwrap();
+        assert!(!get_by_id(db.conn(), shop.id).unwrap().unwrap().is_sensitive);
+    }
+
+    #[test]
+    fn flipping_sensitivity_touches_nothing_else_about_the_destination() {
+        let db = migrated();
+        let before = create(
+            db.conn(), "Passwords", "pw", DestinationKind::List, None, false, false, 7,
+        )
+        .unwrap();
+
+        set_sensitive(db.conn(), before.id, true).unwrap();
+
+        let after = get_by_id(db.conn(), before.id).unwrap().unwrap();
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.trigger, before.trigger);
+        assert_eq!(after.parent_id, before.parent_id);
+        assert_eq!(after.sort_order, before.sort_order);
+        assert_eq!(after.created_at, before.created_at);
+        assert_eq!(after.deleted_at, before.deleted_at);
+    }
+
+    #[test]
+    fn marking_an_unknown_destination_is_a_no_op_not_an_error() {
+        // The command layer checks existence; a missing row here means the
+        // destination was tombstoned between listing and toggling, which is
+        // ordinary rather than exceptional.
+        let db = migrated();
+        set_sensitive(db.conn(), Uuid::new_v4(), true).unwrap();
     }
 }

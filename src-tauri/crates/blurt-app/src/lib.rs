@@ -42,6 +42,7 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             commands::destinations::get_destination_path,
             commands::destinations::rename_destination,
             commands::destinations::reparent_destination,
+            commands::destinations::set_destination_sensitive,
             commands::destinations::tombstone_destination,
             commands::search::classify_input,
             commands::search::search,

@@ -191,12 +191,28 @@ pub async fn index_item(
 /// which live in `items` and `edits` and are untouched here; an index entry is
 /// derived data, and keeping a tombstoned one would mean either filtering it on
 /// every search or surfacing deleted text as a result.
+/// The composition of [`forget_rows`] and [`forget_vectors`], for callers that
+/// already hold a connection. Like [`index_item`], it cannot be called from a
+/// Tauri command or a spawned task — it holds `conn` across an `.await`, and
+/// `Connection` is not `Sync` (decisions #59, #62). Use the two halves there.
 pub async fn remove_item(conn: &Connection, store: &VectorStore, item_id: Uuid) -> Result<()> {
-    // SQLCipher first: interrupted here, the leftover vectors are unreachable
-    // because nothing joins to them. The reverse would leave rows pointing at
-    // vectors that no longer exist.
+    forget_rows(conn, item_id)?;
+    forget_vectors(store, item_id).await
+}
+
+/// The SQLCipher half of a purge: drops the item's chunk rows and tags.
+///
+/// Call this **before** [`forget_vectors`]. Interrupted between the two, the
+/// leftover vectors are unreachable because nothing joins to them. The reverse
+/// order would leave rows pointing at vectors that no longer exist.
+pub fn forget_rows(conn: &Connection, item_id: Uuid) -> Result<()> {
     embeddings::delete_for_item(conn, item_id)?;
     keyword_rows::delete_for_item(conn, item_id)?;
+    Ok(())
+}
+
+/// The LanceDB half of a purge. Takes no connection, so its future is `Send`.
+pub async fn forget_vectors(store: &VectorStore, item_id: Uuid) -> Result<()> {
     store.delete_for_item(item_id).await?;
     Ok(())
 }
@@ -592,5 +608,48 @@ mod tests {
     fn embed_and_store_is_send(store: &VectorStore, embedder: &mut Embedder, prepared: PreparedIndex) {
         fn assert_send<T: Send>(_: T) {}
         assert_send(embed_and_store(store, embedder, prepared));
+    }
+
+    /// Same guard for the purge half, which the sensitive-flip command calls
+    /// from the async runtime.
+    #[allow(dead_code)]
+    fn forget_vectors_is_send(store: &VectorStore, item_id: Uuid) {
+        fn assert_send<T: Send>(_: T) {}
+        assert_send(forget_vectors(store, item_id));
+    }
+
+    #[tokio::test]
+    async fn forgetting_rows_leaves_the_vectors_for_the_second_half() {
+        let db = migrated();
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir).await;
+        let notes = destination(&db, "Notes", "notes", false);
+        let item = items::capture(db.conn(), notes, "oat milk").unwrap();
+
+        store
+            .add(&[VectorRecord { vector_ref: "v1".into(), item_id: item.id, vector: vec![0.1; 384] }])
+            .await
+            .unwrap();
+        embeddings::insert_many(
+            db.conn(),
+            &[Embedding {
+                id: Uuid::new_v4(),
+                item_id: item.id,
+                edit_id: None,
+                vector_ref: "v1".into(),
+                chunk_index: 0,
+                chunk_start_offset: 0,
+                chunk_end_offset: 8,
+            }],
+        )
+        .unwrap();
+
+        forget_rows(db.conn(), item.id).unwrap();
+
+        assert!(embeddings::list_for_item(db.conn(), item.id).unwrap().is_empty());
+        assert_eq!(store.count().await.unwrap(), 1, "vectors are the other half's job");
+
+        forget_vectors(&store, item.id).await.unwrap();
+        assert_eq!(store.count().await.unwrap(), 0);
     }
 }
