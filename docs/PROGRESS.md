@@ -16,7 +16,7 @@ tracks that.
 > **Update this file and commit before the session ends.** A commit without
 > the update loses the reasoning; an update without a commit loses the diff.
 
-Remote: `https://github.com/AdithyaVijay246/Blurt`
+Remote: `https://github.com/AdithyaVijay246/blurt-app`
 
 Last updated: 2026-09-19
 

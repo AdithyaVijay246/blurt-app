@@ -27,7 +27,7 @@ and "Current module status" below describe what has been *designed*; all six
 modules are design-finalized and that says nothing about what code exists.
 Only `docs/PROGRESS.md` and git history track what exists.
 
-Remote: `https://github.com/AdithyaVijay246/Blurt`. Push regularly. Ask before
+Remote: `https://github.com/AdithyaVijay246/blurt-app`. Push regularly. Ask before
 pushing — don't assume a local commit is meant to be published yet.
 
 ## What this project is
